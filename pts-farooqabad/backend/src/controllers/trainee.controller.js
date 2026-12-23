@@ -2300,40 +2300,50 @@ function groupStaffTraineeOverlaps(rows) {
   const grouped = new Map();
 
   for (const row of rows) {
-    const traineeId = Number(row.trainee_id);
-    let overlap = grouped.get(traineeId);
+    const employeeId = String(row.staff_employee_id || "").trim();
+    const personKey = employeeId.toUpperCase();
+    let overlap = grouped.get(personKey);
 
     if (!overlap) {
       overlap = {
-        trainee_id: traineeId,
-        trainee_employee_id: row.trainee_employee_id,
-        trainee_zkteco_emp_code: row.trainee_zkteco_emp_code || null,
-        trainee_name: [row.trainee_first_name, row.trainee_last_name]
-          .filter(Boolean)
-          .join(" "),
-        course_name: row.course_name || null,
-        platoon_number: row.platoon_number ?? null,
-        is_staff_exempt: Boolean(row.is_staff_exempt),
-        staff_matches: new Map(),
+        staff_employee_id: employeeId,
+        staff_names: new Set(),
+        trainee_profiles: new Map(),
       };
-      grouped.set(traineeId, overlap);
+      grouped.set(personKey, overlap);
     }
 
     const staffName = [row.staff_first_name, row.staff_last_name]
       .filter(Boolean)
       .join(" ");
-    const staffMatchKey = `${row.staff_employee_id}::${row.matched_by}`;
-    overlap.staff_matches.set(staffMatchKey, {
-      employee_id: row.staff_employee_id,
-      name: staffName || "-",
-      matched_by: row.matched_by,
+    if (staffName) {
+      overlap.staff_names.add(staffName);
+    }
+
+    const traineeId = Number(row.trainee_id);
+    overlap.trainee_profiles.set(traineeId, {
+      trainee_id: traineeId,
+      employee_id: row.trainee_employee_id,
+      zkteco_emp_code: row.trainee_zkteco_emp_code || null,
+      name: [row.trainee_first_name, row.trainee_last_name]
+        .filter(Boolean)
+        .join(" "),
+      course_name: row.course_name || null,
+      platoon_number: row.platoon_number ?? null,
+      is_staff_exempt: Boolean(row.is_staff_exempt),
     });
   }
 
-  return Array.from(grouped.values(), (overlap) => ({
-    ...overlap,
-    staff_matches: Array.from(overlap.staff_matches.values()),
-  }));
+  return Array.from(grouped.values(), (person) => {
+    const traineeProfiles = Array.from(person.trainee_profiles.values());
+
+    return {
+      staff_employee_id: person.staff_employee_id,
+      staff_names: Array.from(person.staff_names).join(", "),
+      trainee_ids: traineeProfiles.map((profile) => profile.trainee_id),
+      trainee_profiles: traineeProfiles,
+    };
+  });
 }
 
 const STAFF_TRAINEE_ID_OVERLAP_SQL = `
@@ -2348,19 +2358,11 @@ const STAFF_TRAINEE_ID_OVERLAP_SQL = `
     t.is_staff_exempt,
     s.employee_id AS staff_employee_id,
     s.first_name AS staff_first_name,
-    s.last_name AS staff_last_name,
-    CASE
-      WHEN UPPER(TRIM(COALESCE(s.employee_id, ''))) =
-           UPPER(TRIM(COALESCE(t.employee_id, '')))
-        THEN 'Employee ID'
-      ELSE 'ZKBioTime code'
-    END AS matched_by
+    s.last_name AS staff_last_name
   FROM trainees t
   INNER JOIN staff s
     ON UPPER(TRIM(COALESCE(s.employee_id, ''))) =
        UPPER(TRIM(COALESCE(t.employee_id, '')))
-    OR UPPER(TRIM(COALESCE(s.employee_id, ''))) =
-       UPPER(TRIM(COALESCE(t.zkteco_emp_code, '')))
   LEFT JOIN courses c
     ON c.id = t.course_id
   LEFT JOIN platoons p
@@ -2369,6 +2371,19 @@ const STAFF_TRAINEE_ID_OVERLAP_SQL = `
     t.is_deleted = 0
     AND s.is_deleted = 0
     AND TRIM(COALESCE(s.employee_id, '')) <> ''
+    AND UPPER(
+          TRIM(
+            CONCAT_WS(' ', COALESCE(s.first_name, ''), COALESCE(s.last_name, ''))
+          )
+        ) =
+        UPPER(
+          TRIM(
+            CONCAT_WS(' ', COALESCE(t.first_name, ''), COALESCE(t.last_name, ''))
+          )
+        )
+    AND TRIM(
+          CONCAT_WS(' ', COALESCE(s.first_name, ''), COALESCE(s.last_name, ''))
+        ) <> ''
 `;
 
 async function listStaffTraineeIdOverlaps(req, res, next) {
@@ -2383,7 +2398,11 @@ async function listStaffTraineeIdOverlaps(req, res, next) {
       success: true,
       data: {
         rows: overlaps,
-        total: overlaps.length,
+        people: overlaps.length,
+        trainee_profiles: overlaps.reduce(
+          (total, person) => total + person.trainee_ids.length,
+          0
+        ),
       },
     });
   } catch (error) {
@@ -2441,7 +2460,9 @@ async function softDeleteStaffTraineeIdOverlaps(req, res, next) {
       ids
     );
     const overlaps = groupStaffTraineeOverlaps(matchingRows);
-    const matchedIds = overlaps.map((row) => row.trainee_id);
+    const matchedIds = Array.from(
+      new Set(overlaps.flatMap((person) => person.trainee_ids))
+    );
 
     if (
       matchedIds.length !== ids.length ||
@@ -2481,7 +2502,7 @@ async function softDeleteStaffTraineeIdOverlaps(req, res, next) {
       summary: {
         deleted: matchedIds.length,
         trainee_ids: matchedIds,
-        employee_ids: overlaps.map((row) => row.employee_id),
+        staff_employee_ids: overlaps.map((person) => person.staff_employee_id),
         biotime_preserved: true,
         linked_history_preserved: true,
       },
@@ -2497,6 +2518,7 @@ async function softDeleteStaffTraineeIdOverlaps(req, res, next) {
       data: {
         deleted: matchedIds.length,
         ids: matchedIds,
+        people: overlaps.length,
       },
     });
   } catch (error) {

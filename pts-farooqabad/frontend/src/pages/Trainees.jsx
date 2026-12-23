@@ -235,6 +235,8 @@ export default function Trainees({ onOpenProfile }) {
 
   const [staffOverlapRows, setStaffOverlapRows] = useState([]);
 
+  const [staffOverlapProfileCount, setStaffOverlapProfileCount] = useState(0);
+
   const [staffOverlapConfirmation, setStaffOverlapConfirmation] = useState("");
 
   const [courseLoading, setCourseLoading] = useState(false);
@@ -1247,19 +1249,21 @@ export default function Trainees({ onOpenProfile }) {
     try {
       const response = await api.get("/trainees/staff-id-overlaps");
       const rows = response.data?.data?.rows;
+      const profileCount = Number(response.data?.data?.trainee_profiles);
 
-      if (!Array.isArray(rows)) {
+      if (!Array.isArray(rows) || !Number.isInteger(profileCount)) {
         throw new Error("The Staff ID overlap preview returned invalid data.");
       }
 
       if (!rows.length) {
         message.info(
-          "No active Trainee records match Staff Employee IDs in either the Trainee Employee ID or ZKBioTime code.",
+          "No active Trainee profiles have both the same Employee ID and full name as active Staff.",
         );
         return;
       }
 
       setStaffOverlapRows(rows);
+      setStaffOverlapProfileCount(profileCount);
       setStaffOverlapConfirmation("");
       setStaffOverlapModalOpen(true);
     } catch (error) {
@@ -1274,7 +1278,7 @@ export default function Trainees({ onOpenProfile }) {
   };
 
   const handleRemoveStaffTraineeOverlaps = async () => {
-    const expectedConfirmation = `REMOVE ${staffOverlapRows.length}`;
+    const expectedConfirmation = `REMOVE ${staffOverlapProfileCount}`;
 
     if (staffOverlapConfirmation.trim() !== expectedConfirmation) {
       message.error(`Type "${expectedConfirmation}" exactly to confirm.`);
@@ -1285,7 +1289,7 @@ export default function Trainees({ onOpenProfile }) {
 
     try {
       const response = await api.post("/trainees/staff-id-overlaps/delete", {
-        ids: staffOverlapRows.map((row) => row.trainee_id),
+        ids: staffOverlapRows.flatMap((row) => row.trainee_ids),
         confirmation: expectedConfirmation,
       });
 
@@ -1296,6 +1300,7 @@ export default function Trainees({ onOpenProfile }) {
       message.success(response.data.message);
       setStaffOverlapModalOpen(false);
       setStaffOverlapRows([]);
+      setStaffOverlapProfileCount(0);
       setStaffOverlapConfirmation("");
       setSelectedRowKeys([]);
 
@@ -1409,34 +1414,9 @@ export default function Trainees({ onOpenProfile }) {
 
   const staffOverlapColumns = [
     {
-      title: "Matching Staff",
-      dataIndex: "staff_matches",
-      width: 240,
-      render: (matches = []) =>
-        matches
-          .map(
-            (match) =>
-              `${match.employee_id} — ${match.name} (${match.matched_by})`,
-          )
-          .join("; "),
-    },
-    {
-      title: "Trainee Employee ID",
-      dataIndex: "trainee_employee_id",
-      width: 155,
-      render: (value) => value || "-",
-    },
-    {
-      title: "Trainee BioTime Code",
-      dataIndex: "trainee_zkteco_emp_code",
-      width: 165,
-      render: (value) => value || "-",
-    },
-    {
-      title: "Trainee Name",
-      dataIndex: "trainee_name",
-      width: 180,
-      render: (value) => value || "-",
+      title: "Staff Employee ID",
+      dataIndex: "staff_employee_id",
+      width: 150,
     },
     {
       title: "Staff Name",
@@ -1445,23 +1425,18 @@ export default function Trainees({ onOpenProfile }) {
       render: (value) => value || "-",
     },
     {
-      title: "Course",
-      dataIndex: "course_name",
-      width: 180,
-      render: (value) => value || "-",
-    },
-    {
-      title: "Record Type",
-      dataIndex: "is_staff_exempt",
-      width: 120,
-      render: (value) =>
-        value ? <Tag color="orange">Staff-exempt</Tag> : <Tag>Trainee</Tag>,
-    },
-    {
-      title: "Platoon",
-      dataIndex: "platoon_number",
-      width: 90,
-      render: (value) => value ?? "-",
+      title: "Matching Trainee Profiles",
+      dataIndex: "trainee_profiles",
+      width: 550,
+      render: (profiles = []) =>
+        profiles
+          .map(
+            (profile) =>
+              `${profile.employee_id || "-"} — ${profile.name || "-"}${
+                profile.course_name ? ` (${profile.course_name})` : ""
+              }`,
+          )
+          .join("; "),
     },
   ];
 
@@ -1886,8 +1861,15 @@ export default function Trainees({ onOpenProfile }) {
       </Card>
 
       <Modal
-        title={`Matching Staff and Trainee IDs (${staffOverlapRows.length})`}
-        width={1000}
+        title={`Same Staff people: ${staffOverlapRows.length} — Trainee profiles: ${staffOverlapProfileCount}`}
+        width={1120}
+        style={{ top: 16 }}
+        styles={{
+          body: {
+            maxHeight: "calc(100vh - 180px)",
+            overflowY: "auto",
+          },
+        }}
         open={staffOverlapModalOpen}
         onCancel={() => {
           if (!staffOverlapDeleting) {
@@ -1904,16 +1886,16 @@ export default function Trainees({ onOpenProfile }) {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="This preview uses the same identity check that blocks Staff sync."
-          description="It lists active Trainee records where a Staff Employee ID matches either the Trainee Employee ID or its ZKBioTime code. Check each name and record type before confirming. Removal hides only selected Trainee profiles; BioTime identities and linked attendance/history are preserved."
+          message="Only same Employee ID and same full name are listed."
+          description="Each row is one Staff person. Multiple matching Trainee profiles for that person are grouped together. Confirming hides these Trainee profiles only; Staff records, BioTime identities, and attendance/history are preserved."
         />
 
         <Table
-          rowKey="trainee_id"
+          rowKey="staff_employee_id"
           size="small"
           columns={staffOverlapColumns}
           dataSource={staffOverlapRows}
-          scroll={{ x: 770, y: 360 }}
+          scroll={{ x: 900, y: 240 }}
           pagination={{
             pageSize: 10,
             showSizeChanger: true,
@@ -1923,14 +1905,14 @@ export default function Trainees({ onOpenProfile }) {
 
         <div style={{ marginTop: 16 }}>
           <Text>
-              To remove these {staffOverlapRows.length} profiles from the active
-              Trainee roster, type{" "}
-            <Text code>{`REMOVE ${staffOverlapRows.length}`}</Text>.
+            To remove {staffOverlapProfileCount} Trainee profiles for{" "}
+            {staffOverlapRows.length} Staff people, type{" "}
+            <Text code>{`REMOVE ${staffOverlapProfileCount}`}</Text>.
           </Text>
           <Input
             value={staffOverlapConfirmation}
             disabled={staffOverlapDeleting}
-            placeholder={`REMOVE ${staffOverlapRows.length}`}
+            placeholder={`REMOVE ${staffOverlapProfileCount}`}
             onChange={(event) =>
               setStaffOverlapConfirmation(event.target.value)
             }
@@ -1954,7 +1936,7 @@ export default function Trainees({ onOpenProfile }) {
             loading={staffOverlapDeleting}
             disabled={
               staffOverlapConfirmation.trim() !==
-              `REMOVE ${staffOverlapRows.length}`
+              `REMOVE ${staffOverlapProfileCount}`
             }
             onClick={handleRemoveStaffTraineeOverlaps}
           >

@@ -11,7 +11,7 @@ const controllerPath = path.resolve(
 const previewRows = [
   {
     trainee_id: 12,
-    trainee_employee_id: "TR-012",
+    trainee_employee_id: "ST-012",
     trainee_zkteco_emp_code: "ST-012",
     trainee_first_name: "Ali",
     trainee_last_name: "Khan",
@@ -21,21 +21,19 @@ const previewRows = [
     staff_employee_id: "ST-012",
     staff_first_name: "Ali",
     staff_last_name: "Khan",
-    matched_by: "ZKBioTime code",
   },
   {
-    trainee_id: 12,
-    trainee_employee_id: "TR-012",
+    trainee_id: 13,
+    trainee_employee_id: "ST-012",
     trainee_zkteco_emp_code: "ST-012",
     trainee_first_name: "Ali",
     trainee_last_name: "Khan",
-    course_name: "Course A",
-    platoon_number: 1,
+    course_name: "Course B",
+    platoon_number: 2,
     is_staff_exempt: 0,
     staff_employee_id: "ST-012",
     staff_first_name: "Ali",
     staff_last_name: "Khan",
-    matched_by: "ZKBioTime code",
   },
 ];
 
@@ -57,11 +55,11 @@ const connection = {
   release() {
     connectionCalls.push("release");
   },
-  async query(sql) {
+  async query(sql, params = []) {
     connectionCalls.push(sql);
     if (sql.includes("SELECT")) return [poolQueryRows, []];
     if (sql.includes("UPDATE trainees")) {
-      return [{ affectedRows: 1 }, []];
+      return [{ affectedRows: params.length - 1 }, []];
     }
     throw new Error(`Unexpected SQL in cleanup test: ${sql}`);
   },
@@ -72,7 +70,8 @@ const dependencies = {
     pool: {
       async query(sql) {
         assert.match(sql, /UPPER\(TRIM\(COALESCE\(s\.employee_id/);
-        assert.match(sql, /UPPER\(TRIM\(COALESCE\(t\.zkteco_emp_code/);
+        assert.match(sql, /UPPER\(TRIM\(COALESCE\(t\.employee_id/);
+        assert.match(sql, /CONCAT_WS\(' ', COALESCE\(s\.first_name/);
         assert.match(sql, /t\.is_deleted = 0/);
         return [poolQueryRows, []];
       },
@@ -137,10 +136,17 @@ function makeResponse() {
   await controller.listStaffTraineeIdOverlaps({}, previewResponse, (error) => {
     throw error;
   });
-  assert.equal(previewResponse.payload.data.total, 1);
+  assert.equal(previewResponse.payload.data.people, 1);
+  assert.equal(previewResponse.payload.data.trainee_profiles, 2);
   assert.equal(
-    previewResponse.payload.data.rows[0].staff_matches[0].matched_by,
-    "ZKBioTime code",
+    previewResponse.payload.data.rows[0].staff_employee_id,
+    "ST-012",
+  );
+  assert.deepEqual(
+    JSON.parse(
+      JSON.stringify(previewResponse.payload.data.rows[0].trainee_ids),
+    ),
+    [12, 13],
   );
 
   connectionCalls = [];
@@ -148,7 +154,7 @@ function makeResponse() {
   const deleteResponse = makeResponse();
   await controller.softDeleteStaffTraineeIdOverlaps(
     {
-      body: { ids: [12], confirmation: "REMOVE 1" },
+      body: { ids: [12, 13], confirmation: "REMOVE 2" },
       user: { id: 5 },
       ip: "127.0.0.1",
     },
@@ -159,7 +165,7 @@ function makeResponse() {
   );
 
   assert.equal(deleteResponse.statusCode, 200);
-  assert.equal(deleteResponse.payload.data.deleted, 1);
+  assert.equal(deleteResponse.payload.data.deleted, 2);
   assert.ok(connectionCalls.some((sql) => String(sql).includes("UPDATE trainees")));
   assert.ok(connectionCalls.includes("commit"));
   assert.equal(bulkAuditCalls.length, 1);
@@ -172,7 +178,7 @@ function makeResponse() {
   poolQueryRows = [];
   await controller.softDeleteStaffTraineeIdOverlaps(
     {
-      body: { ids: [12], confirmation: "REMOVE 1" },
+      body: { ids: [12, 13], confirmation: "REMOVE 2" },
       user: { id: 5 },
     },
     staleResponse,
@@ -188,7 +194,7 @@ function makeResponse() {
   );
 
   console.log(
-    "PASS overlap cleanup previews active Staff/Trainee Employee ID and BioTime-code matches, soft-deletes only matched profiles, preserves BioTime/history, and rejects stale previews",
+    "PASS overlap cleanup matches equal Employee IDs and full names, groups multiple Trainee profiles under one Staff person, preserves BioTime/history, and rejects stale previews",
   );
 })().catch((error) => {
   console.error(error);
