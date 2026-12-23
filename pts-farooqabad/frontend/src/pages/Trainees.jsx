@@ -1254,7 +1254,7 @@ export default function Trainees({ onOpenProfile }) {
 
       if (!rows.length) {
         message.info(
-          "No active Trainee profiles have an exact Employee ID match with active Staff.",
+          "No active Trainee records match Staff Employee IDs in either the Trainee Employee ID or ZKBioTime code.",
         );
         return;
       }
@@ -1409,9 +1409,28 @@ export default function Trainees({ onOpenProfile }) {
 
   const staffOverlapColumns = [
     {
-      title: "Employee ID",
-      dataIndex: "employee_id",
-      width: 140,
+      title: "Matching Staff",
+      dataIndex: "staff_matches",
+      width: 240,
+      render: (matches = []) =>
+        matches
+          .map(
+            (match) =>
+              `${match.employee_id} — ${match.name} (${match.matched_by})`,
+          )
+          .join("; "),
+    },
+    {
+      title: "Trainee Employee ID",
+      dataIndex: "trainee_employee_id",
+      width: 155,
+      render: (value) => value || "-",
+    },
+    {
+      title: "Trainee BioTime Code",
+      dataIndex: "trainee_zkteco_emp_code",
+      width: 165,
+      render: (value) => value || "-",
     },
     {
       title: "Trainee Name",
@@ -1430,6 +1449,13 @@ export default function Trainees({ onOpenProfile }) {
       dataIndex: "course_name",
       width: 180,
       render: (value) => value || "-",
+    },
+    {
+      title: "Record Type",
+      dataIndex: "is_staff_exempt",
+      width: 120,
+      render: (value) =>
+        value ? <Tag color="orange">Staff-exempt</Tag> : <Tag>Trainee</Tag>,
     },
     {
       title: "Platoon",
@@ -1878,8 +1904,8 @@ export default function Trainees({ onOpenProfile }) {
           type="warning"
           showIcon
           style={{ marginBottom: 16 }}
-          message="This only matches the Employee ID field in active Staff and active Trainee profiles."
-          description="Confirming will hide these Trainee profiles from the active roster. Their ZKBioTime identities and linked attendance/history will be preserved. ZKBioTime-code-only conflicts are not included."
+          message="This preview uses the same identity check that blocks Staff sync."
+          description="It lists active Trainee records where a Staff Employee ID matches either the Trainee Employee ID or its ZKBioTime code. Check each name and record type before confirming. Removal hides only selected Trainee profiles; BioTime identities and linked attendance/history are preserved."
         />
 
         <Table
@@ -1897,8 +1923,8 @@ export default function Trainees({ onOpenProfile }) {
 
         <div style={{ marginTop: 16 }}>
           <Text>
-            To remove these {staffOverlapRows.length} profiles from the active
-            Trainee roster, type{" "}
+              To remove these {staffOverlapRows.length} profiles from the active
+              Trainee roster, type{" "}
             <Text code>{`REMOVE ${staffOverlapRows.length}`}</Text>.
           </Text>
           <Input

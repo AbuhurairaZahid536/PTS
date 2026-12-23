@@ -2306,13 +2306,15 @@ function groupStaffTraineeOverlaps(rows) {
     if (!overlap) {
       overlap = {
         trainee_id: traineeId,
-        employee_id: row.employee_id,
+        trainee_employee_id: row.trainee_employee_id,
+        trainee_zkteco_emp_code: row.trainee_zkteco_emp_code || null,
         trainee_name: [row.trainee_first_name, row.trainee_last_name]
           .filter(Boolean)
           .join(" "),
         course_name: row.course_name || null,
         platoon_number: row.platoon_number ?? null,
-        staff_names: new Set(),
+        is_staff_exempt: Boolean(row.is_staff_exempt),
+        staff_matches: new Map(),
       };
       grouped.set(traineeId, overlap);
     }
@@ -2320,42 +2322,53 @@ function groupStaffTraineeOverlaps(rows) {
     const staffName = [row.staff_first_name, row.staff_last_name]
       .filter(Boolean)
       .join(" ");
-
-    if (staffName) {
-      overlap.staff_names.add(staffName);
-    }
+    const staffMatchKey = `${row.staff_employee_id}::${row.matched_by}`;
+    overlap.staff_matches.set(staffMatchKey, {
+      employee_id: row.staff_employee_id,
+      name: staffName || "-",
+      matched_by: row.matched_by,
+    });
   }
 
   return Array.from(grouped.values(), (overlap) => ({
     ...overlap,
-    staff_names: Array.from(overlap.staff_names).join(", "),
+    staff_matches: Array.from(overlap.staff_matches.values()),
   }));
 }
 
 const STAFF_TRAINEE_ID_OVERLAP_SQL = `
   SELECT
     t.id AS trainee_id,
-    t.employee_id,
+    t.employee_id AS trainee_employee_id,
+    t.zkteco_emp_code AS trainee_zkteco_emp_code,
     t.first_name AS trainee_first_name,
     t.last_name AS trainee_last_name,
     c.course_name,
     p.platoon_number,
+    t.is_staff_exempt,
+    s.employee_id AS staff_employee_id,
     s.first_name AS staff_first_name,
-    s.last_name AS staff_last_name
+    s.last_name AS staff_last_name,
+    CASE
+      WHEN UPPER(TRIM(COALESCE(s.employee_id, ''))) =
+           UPPER(TRIM(COALESCE(t.employee_id, '')))
+        THEN 'Employee ID'
+      ELSE 'ZKBioTime code'
+    END AS matched_by
   FROM trainees t
   INNER JOIN staff s
     ON UPPER(TRIM(COALESCE(s.employee_id, ''))) =
        UPPER(TRIM(COALESCE(t.employee_id, '')))
+    OR UPPER(TRIM(COALESCE(s.employee_id, ''))) =
+       UPPER(TRIM(COALESCE(t.zkteco_emp_code, '')))
   LEFT JOIN courses c
     ON c.id = t.course_id
   LEFT JOIN platoons p
     ON p.id = t.platoon_id
   WHERE
     t.is_deleted = 0
-    AND COALESCE(t.is_staff_exempt, 0) = 0
-    AND LOWER(TRIM(COALESCE(c.course_name, ''))) <> 'department'
     AND s.is_deleted = 0
-    AND TRIM(COALESCE(t.employee_id, '')) <> ''
+    AND TRIM(COALESCE(s.employee_id, '')) <> ''
 `;
 
 async function listStaffTraineeIdOverlaps(req, res, next) {

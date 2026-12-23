@@ -11,23 +11,31 @@ const controllerPath = path.resolve(
 const previewRows = [
   {
     trainee_id: 12,
-    employee_id: "ST-012",
+    trainee_employee_id: "TR-012",
+    trainee_zkteco_emp_code: "ST-012",
     trainee_first_name: "Ali",
     trainee_last_name: "Khan",
     course_name: "Course A",
     platoon_number: 1,
+    is_staff_exempt: 0,
+    staff_employee_id: "ST-012",
     staff_first_name: "Ali",
     staff_last_name: "Khan",
+    matched_by: "ZKBioTime code",
   },
   {
     trainee_id: 12,
-    employee_id: "ST-012",
+    trainee_employee_id: "TR-012",
+    trainee_zkteco_emp_code: "ST-012",
     trainee_first_name: "Ali",
     trainee_last_name: "Khan",
     course_name: "Course A",
     platoon_number: 1,
+    is_staff_exempt: 0,
+    staff_employee_id: "ST-012",
     staff_first_name: "Ali",
     staff_last_name: "Khan",
+    matched_by: "ZKBioTime code",
   },
 ];
 
@@ -64,6 +72,7 @@ const dependencies = {
     pool: {
       async query(sql) {
         assert.match(sql, /UPPER\(TRIM\(COALESCE\(s\.employee_id/);
+        assert.match(sql, /UPPER\(TRIM\(COALESCE\(t\.zkteco_emp_code/);
         assert.match(sql, /t\.is_deleted = 0/);
         return [poolQueryRows, []];
       },
@@ -129,7 +138,10 @@ function makeResponse() {
     throw error;
   });
   assert.equal(previewResponse.payload.data.total, 1);
-  assert.equal(previewResponse.payload.data.rows[0].staff_names, "Ali Khan");
+  assert.equal(
+    previewResponse.payload.data.rows[0].staff_matches[0].matched_by,
+    "ZKBioTime code",
+  );
 
   connectionCalls = [];
   bulkAuditCalls = [];
@@ -176,7 +188,7 @@ function makeResponse() {
   );
 
   console.log(
-    "PASS overlap cleanup previews exact active Staff/Trainee Employee ID matches, soft-deletes only matched profiles, preserves BioTime/history, and rejects stale previews",
+    "PASS overlap cleanup previews active Staff/Trainee Employee ID and BioTime-code matches, soft-deletes only matched profiles, preserves BioTime/history, and rejects stale previews",
   );
 })().catch((error) => {
   console.error(error);
