@@ -17,6 +17,7 @@ import {
   Space,
   Tag,
   Typography,
+  Upload,
   message,
 } from "antd";
 import Table from "../components/SerialTable";
@@ -30,6 +31,7 @@ import {
   PrinterOutlined,
   ReloadOutlined,
   SearchOutlined,
+  UploadOutlined,
 } from "@ant-design/icons";
 
 import api from "../services/api";
@@ -120,6 +122,8 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
   const [masterDeleting, setMasterDeleting] = useState(false);
 
   const [reportLoading, setReportLoading] = useState(false);
+
+  const [transferLoading, setTransferLoading] = useState(false);
 
   /*
   |--------------------------------------------------------------------------
@@ -1654,6 +1658,110 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
     }
   };
 
+  const handleExportStaffTransfer = async () => {
+    setTransferLoading(true);
+    try {
+      const response = await api.get("/staff/transfer/export", {
+        responseType: "blob",
+      });
+      const url = window.URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "pts-staff-transfer.json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      message.success("Staff transfer file downloaded.");
+    } catch (error) {
+      message.error(
+        error.response?.data?.message || "Could not export Staff transfer file.",
+      );
+    } finally {
+      setTransferLoading(false);
+    }
+  };
+
+  const handleImportStaffTransfer = async (file) => {
+    setTransferLoading(true);
+    try {
+      const previewForm = new FormData();
+      previewForm.append("file", file);
+      const previewResponse = await api.post(
+        "/staff/transfer/import?mode=preview",
+        previewForm,
+        { timeout: 120000 },
+      );
+      const summary = previewResponse.data?.data || {};
+
+      Modal.confirm({
+        title: "Review Staff transfer",
+        okText: "Merge Staff",
+        cancelText: "Cancel",
+        width: 520,
+        content: (
+          <div>
+            <p>
+              This file contains {summary.total || 0} Staff records. Review the
+              changes before applying:
+            </p>
+            <ul>
+              <li>New records: {summary.create || 0}</li>
+              <li>Existing records to update: {summary.update || 0}</li>
+              <li>Soft-deleted records to restore: {summary.restore || 0}</li>
+              <li>New categories / branches: {summary.new_categories || 0} / {summary.new_branches || 0}</li>
+            </ul>
+            <p>
+              No records will be deleted. Trainee records, biometric IDs, and
+              attendance/leave records will not be changed.
+            </p>
+          </div>
+        ),
+        onOk: async () => {
+          try {
+            const applyForm = new FormData();
+            applyForm.append("file", file);
+            const response = await api.post(
+              "/staff/transfer/import?mode=apply",
+              applyForm,
+              { timeout: 120000 },
+            );
+            const applied = response.data?.data || {};
+            const fixedCategoryId = defaultCategoryName
+              ? categories.find(
+                  (item) =>
+                    String(item.category_name || "").trim().toLowerCase() ===
+                    String(defaultCategoryName).trim().toLowerCase(),
+                )?.id
+              : null;
+            await Promise.all([
+              loadStaff(1, pagination.pageSize),
+              loadOverallTotal(fixedCategoryId),
+              loadCategories(),
+              loadBranches(),
+            ]);
+            message.success(
+              `Staff merge complete: ${applied.create || 0} added, ${applied.restore || 0} restored, ${applied.update || 0} updated.`,
+            );
+          } catch (error) {
+            message.error(
+              error.response?.data?.message || "Staff merge failed.",
+            );
+            throw error;
+          }
+        },
+      });
+    } catch (error) {
+      message.error(
+        error.response?.data?.message ||
+          "Could not validate this Staff transfer file.",
+      );
+    } finally {
+      setTransferLoading(false);
+    }
+    return Upload.LIST_IGNORE;
+  };
+
   /*
   |--------------------------------------------------------------------------
   | LOAD ALL FILTERED IDS
@@ -2451,6 +2559,29 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
             >
               Export Excel
             </Button>
+
+            <Button
+              icon={<FileExcelOutlined />}
+              loading={transferLoading}
+              onClick={handleExportStaffTransfer}
+            >
+              Export Transfer JSON
+            </Button>
+
+            {canCreateStaff && (
+              <Upload
+                accept=".json,application/json"
+                showUploadList={false}
+                beforeUpload={handleImportStaffTransfer}
+              >
+                <Button
+                  icon={<UploadOutlined />}
+                  loading={transferLoading}
+                >
+                  Import Staff Transfer
+                </Button>
+              </Upload>
+            )}
 
             {canPermanentDelete && (
               <Button

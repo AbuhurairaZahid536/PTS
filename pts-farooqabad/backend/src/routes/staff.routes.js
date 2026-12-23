@@ -3,6 +3,8 @@ const express =
     "express"
   );
 
+const multer = require("multer");
+
 const {
   authenticate,
   requirePermission,
@@ -28,6 +30,8 @@ const {
   deleteStaff,
 
   syncStaffMasters,
+  exportStaffTransfer,
+  transferStaff,
 } = require(
   "../controllers/staff.controller"
 );
@@ -153,6 +157,29 @@ router.post(
   ),
 
   syncStaffMasters
+);
+
+const staffTransferUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 10 * 1024 * 1024,
+  },
+});
+
+router.get(
+  "/transfer/export",
+  requireAnyPermission(
+    "staff.view",
+    "staff.edit"
+  ),
+  exportStaffTransfer
+);
+
+router.post(
+  "/transfer/import",
+  requirePermission("staff.edit"),
+  staffTransferUpload.single("file"),
+  transferStaff
 );
 
 
