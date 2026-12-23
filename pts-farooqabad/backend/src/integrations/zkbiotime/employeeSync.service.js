@@ -1728,9 +1728,11 @@ async function upsertZktecoEmployee(
 async function syncStaffEmployee(
   employee,
   connection,
-  empCode
+  empCode,
+  existingStaffMapping = null
 ) {
   const categoryId =
+    existingStaffMapping?.category_id ||
     await findOrCreateStaffCategory(
       connection,
       employee.department
@@ -1743,6 +1745,7 @@ async function syncStaffEmployee(
   }
 
   const branchId =
+    existingStaffMapping?.branch_id ||
     await findOrCreateStaffBranch(
       connection,
       employee.position
@@ -2609,6 +2612,71 @@ async function syncEmployee(
     classification.type ===
     "TRAINEE"
   ) {
+    const [existingStaffRows] =
+      await connection.execute(
+        `
+          SELECT
+            category_id,
+            branch_id,
+            source_zk_department_id,
+            is_deleted,
+            deleted_by
+
+          FROM staff
+
+          WHERE
+            zkteco_emp_id = ?
+            OR TRIM(employee_id) = ?
+            OR TRIM(COALESCE(zkteco_emp_code, '')) = ?
+
+          ORDER BY
+            is_deleted ASC,
+            id DESC
+
+          LIMIT 1
+        `,
+        [
+          employee.id ?? null,
+          empCode,
+          empCode,
+        ]
+      );
+
+    const existingStaff =
+      existingStaffRows[0] || null;
+
+    if (
+      existingStaff &&
+      Number(existingStaff.source_zk_department_id) ===
+        Number(employee.department.id) &&
+      existingStaff.category_id &&
+      (
+        Number(existingStaff.is_deleted) === 0 ||
+        existingStaff.deleted_by == null
+      )
+    ) {
+      return syncStaffEmployee(
+        employee,
+        connection,
+        empCode,
+        existingStaff
+      );
+    }
+
+    if (
+      existingStaff &&
+      Number(existingStaff.is_deleted) === 0
+    ) {
+      return {
+        action: "MIRRORED_ONLY",
+        employee_type: "CONFLICT",
+        zkteco_employee_id: employee.id ?? null,
+        emp_code: empCode,
+        reason:
+          "ZKBioTime Department maps to a Trainee Course, but this identity already exists as active PTS Staff. Staff was preserved.",
+      };
+    }
+
     return syncTraineeEmployee(
       employee,
       connection,
