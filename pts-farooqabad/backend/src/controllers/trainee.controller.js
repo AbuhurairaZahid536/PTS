@@ -2292,6 +2292,221 @@ async function importTraineesExcel(req, res, next) {
 
 /*
 |--------------------------------------------------------------------------
+| STAFF ID OVERLAP CLEANUP
+|--------------------------------------------------------------------------
+*/
+
+function groupStaffTraineeOverlaps(rows) {
+  const grouped = new Map();
+
+  for (const row of rows) {
+    const traineeId = Number(row.trainee_id);
+    let overlap = grouped.get(traineeId);
+
+    if (!overlap) {
+      overlap = {
+        trainee_id: traineeId,
+        employee_id: row.employee_id,
+        trainee_name: [row.trainee_first_name, row.trainee_last_name]
+          .filter(Boolean)
+          .join(" "),
+        course_name: row.course_name || null,
+        platoon_number: row.platoon_number ?? null,
+        staff_names: new Set(),
+      };
+      grouped.set(traineeId, overlap);
+    }
+
+    const staffName = [row.staff_first_name, row.staff_last_name]
+      .filter(Boolean)
+      .join(" ");
+
+    if (staffName) {
+      overlap.staff_names.add(staffName);
+    }
+  }
+
+  return Array.from(grouped.values(), (overlap) => ({
+    ...overlap,
+    staff_names: Array.from(overlap.staff_names).join(", "),
+  }));
+}
+
+const STAFF_TRAINEE_ID_OVERLAP_SQL = `
+  SELECT
+    t.id AS trainee_id,
+    t.employee_id,
+    t.first_name AS trainee_first_name,
+    t.last_name AS trainee_last_name,
+    c.course_name,
+    p.platoon_number,
+    s.first_name AS staff_first_name,
+    s.last_name AS staff_last_name
+  FROM trainees t
+  INNER JOIN staff s
+    ON UPPER(TRIM(COALESCE(s.employee_id, ''))) =
+       UPPER(TRIM(COALESCE(t.employee_id, '')))
+  LEFT JOIN courses c
+    ON c.id = t.course_id
+  LEFT JOIN platoons p
+    ON p.id = t.platoon_id
+  WHERE
+    t.is_deleted = 0
+    AND COALESCE(t.is_staff_exempt, 0) = 0
+    AND LOWER(TRIM(COALESCE(c.course_name, ''))) <> 'department'
+    AND s.is_deleted = 0
+    AND TRIM(COALESCE(t.employee_id, '')) <> ''
+`;
+
+async function listStaffTraineeIdOverlaps(req, res, next) {
+  try {
+    const [rows] = await pool.query(
+      `${STAFF_TRAINEE_ID_OVERLAP_SQL}
+       ORDER BY t.employee_id, t.id, s.id`
+    );
+    const overlaps = groupStaffTraineeOverlaps(rows);
+
+    return res.json({
+      success: true,
+      data: {
+        rows: overlaps,
+        total: overlaps.length,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function softDeleteStaffTraineeIdOverlaps(req, res, next) {
+  const rawIds = req.body?.ids;
+
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length === 0 ||
+    rawIds.length > 1000
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Select a valid list of matching Trainee profiles.",
+    });
+  }
+
+  const ids = rawIds.map(Number);
+  if (
+    ids.some((id) => !Number.isInteger(id) || id < 1) ||
+    new Set(ids).size !== ids.length
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Trainee IDs must be unique positive integers.",
+    });
+  }
+
+  const expectedConfirmation = `REMOVE ${ids.length}`;
+  if (String(req.body?.confirmation || "").trim() !== expectedConfirmation) {
+    return res.status(400).json({
+      success: false,
+      message: `Type "${expectedConfirmation}" to confirm.`,
+    });
+  }
+
+  let connection;
+  let inTransaction = false;
+
+  try {
+    connection = await pool.getConnection();
+    await connection.beginTransaction();
+    inTransaction = true;
+
+    const placeholders = ids.map(() => "?").join(", ");
+    const [matchingRows] = await connection.query(
+      `${STAFF_TRAINEE_ID_OVERLAP_SQL}
+       AND t.id IN (${placeholders})
+       ORDER BY t.employee_id, t.id, s.id
+       FOR UPDATE`,
+      ids
+    );
+    const overlaps = groupStaffTraineeOverlaps(matchingRows);
+    const matchedIds = overlaps.map((row) => row.trainee_id);
+
+    if (
+      matchedIds.length !== ids.length ||
+      ids.some((id) => !matchedIds.includes(id))
+    ) {
+      await connection.rollback();
+      inTransaction = false;
+      return res.status(409).json({
+        success: false,
+        message:
+          "The overlap list changed. No Trainee profiles were removed; refresh the preview.",
+      });
+    }
+
+    const updatePlaceholders = matchedIds.map(() => "?").join(", ");
+    const [updateResult] = await connection.query(
+      `UPDATE trainees
+       SET is_deleted = 1,
+           deleted_at = NOW(),
+           deleted_by = ?
+       WHERE is_deleted = 0
+         AND id IN (${updatePlaceholders})`,
+      [req.user?.id || null, ...matchedIds]
+    );
+
+    if (Number(updateResult.affectedRows) !== matchedIds.length) {
+      throw new Error(
+        "Not all matching Trainee profiles could be soft-deleted."
+      );
+    }
+
+    await logBulkAudit(req, {
+      action: "DELETE",
+      module: "TRAINEE",
+      description:
+        "Soft-deleted active Trainee profiles whose Employee IDs exactly match active Staff. BioTime identities and linked history were preserved.",
+      summary: {
+        deleted: matchedIds.length,
+        trainee_ids: matchedIds,
+        employee_ids: overlaps.map((row) => row.employee_id),
+        biotime_preserved: true,
+        linked_history_preserved: true,
+      },
+      connection,
+    });
+
+    await connection.commit();
+    inTransaction = false;
+
+    return res.json({
+      success: true,
+      message: `${matchedIds.length} matching Trainee profile(s) removed from the active roster. BioTime identities and linked history were preserved.`,
+      data: {
+        deleted: matchedIds.length,
+        ids: matchedIds,
+      },
+    });
+  } catch (error) {
+    if (inTransaction) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        return next(
+          new Error(
+            `Trainee cleanup failed: ${error.message}. Transaction rollback also failed: ${rollbackError.message}`
+          )
+        );
+      }
+    }
+
+    return next(error);
+  } finally {
+    connection?.release();
+  }
+}
+
+/*
+|--------------------------------------------------------------------------
 | DELETE
 |--------------------------------------------------------------------------
 |
@@ -2424,6 +2639,10 @@ module.exports = {
   addTrainee,
 
   editTrainee,
+
+  listStaffTraineeIdOverlaps,
+
+  softDeleteStaffTraineeIdOverlaps,
 
   deleteTraineeRecord,
 

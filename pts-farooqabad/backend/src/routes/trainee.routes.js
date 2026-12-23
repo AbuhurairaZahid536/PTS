@@ -19,6 +19,8 @@ const {
   getTrainee,
   addTrainee,
   editTrainee,
+  listStaffTraineeIdOverlaps,
+  softDeleteStaffTraineeIdOverlaps,
   deleteTraineeRecord,
   downloadImportTemplate,
   exportTraineesExcel,
@@ -162,6 +164,27 @@ router.get(
   ),
 
   listTrainees
+);
+
+router.get(
+  "/staff-id-overlaps",
+
+  requirePermission(
+    "trainees.edit"
+  ),
+
+  listStaffTraineeIdOverlaps
+);
+
+
+router.post(
+  "/staff-id-overlaps/delete",
+
+  requirePermission(
+    "trainees.edit"
+  ),
+
+  softDeleteStaffTraineeIdOverlaps
 );
 
 

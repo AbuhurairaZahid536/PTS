@@ -227,6 +227,16 @@ export default function Trainees({ onOpenProfile }) {
 
   const [bulkDeleting, setBulkDeleting] = useState(false);
 
+  const [staffOverlapLoading, setStaffOverlapLoading] = useState(false);
+
+  const [staffOverlapDeleting, setStaffOverlapDeleting] = useState(false);
+
+  const [staffOverlapModalOpen, setStaffOverlapModalOpen] = useState(false);
+
+  const [staffOverlapRows, setStaffOverlapRows] = useState([]);
+
+  const [staffOverlapConfirmation, setStaffOverlapConfirmation] = useState("");
+
   const [courseLoading, setCourseLoading] = useState(false);
 
   const [platoonLoading, setPlatoonLoading] = useState(false);
@@ -1231,6 +1241,79 @@ export default function Trainees({ onOpenProfile }) {
     }
   };
 
+  const handleLoadStaffTraineeOverlaps = async () => {
+    setStaffOverlapLoading(true);
+
+    try {
+      const response = await api.get("/trainees/staff-id-overlaps");
+      const rows = response.data?.data?.rows;
+
+      if (!Array.isArray(rows)) {
+        throw new Error("The Staff ID overlap preview returned invalid data.");
+      }
+
+      if (!rows.length) {
+        message.info(
+          "No active Trainee profiles have an exact Employee ID match with active Staff.",
+        );
+        return;
+      }
+
+      setStaffOverlapRows(rows);
+      setStaffOverlapConfirmation("");
+      setStaffOverlapModalOpen(true);
+    } catch (error) {
+      message.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Could not load Staff ID overlaps.",
+      );
+    } finally {
+      setStaffOverlapLoading(false);
+    }
+  };
+
+  const handleRemoveStaffTraineeOverlaps = async () => {
+    const expectedConfirmation = `REMOVE ${staffOverlapRows.length}`;
+
+    if (staffOverlapConfirmation.trim() !== expectedConfirmation) {
+      message.error(`Type "${expectedConfirmation}" exactly to confirm.`);
+      return;
+    }
+
+    setStaffOverlapDeleting(true);
+
+    try {
+      const response = await api.post("/trainees/staff-id-overlaps/delete", {
+        ids: staffOverlapRows.map((row) => row.trainee_id),
+        confirmation: expectedConfirmation,
+      });
+
+      if (!Number.isInteger(Number(response.data?.data?.deleted))) {
+        throw new Error("The cleanup response did not include a deletion count.");
+      }
+
+      message.success(response.data.message);
+      setStaffOverlapModalOpen(false);
+      setStaffOverlapRows([]);
+      setStaffOverlapConfirmation("");
+      setSelectedRowKeys([]);
+
+      await Promise.all([
+        loadTrainees(1, pagination.pageSize),
+        loadOverallTotal(),
+      ]);
+    } catch (error) {
+      message.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Could not remove matching Trainee profiles.",
+      );
+    } finally {
+      setStaffOverlapDeleting(false);
+    }
+  };
+
   const confirmPermanentDelete = (ids, label) => {
     if (!ids.length) {
       message.warning("Please select at least one trainee.");
@@ -1323,6 +1406,38 @@ export default function Trainees({ onOpenProfile }) {
   | TABLE
   |--------------------------------------------------------------------------
   */
+
+  const staffOverlapColumns = [
+    {
+      title: "Employee ID",
+      dataIndex: "employee_id",
+      width: 140,
+    },
+    {
+      title: "Trainee Name",
+      dataIndex: "trainee_name",
+      width: 180,
+      render: (value) => value || "-",
+    },
+    {
+      title: "Staff Name",
+      dataIndex: "staff_names",
+      width: 180,
+      render: (value) => value || "-",
+    },
+    {
+      title: "Course",
+      dataIndex: "course_name",
+      width: 180,
+      render: (value) => value || "-",
+    },
+    {
+      title: "Platoon",
+      dataIndex: "platoon_number",
+      width: 90,
+      render: (value) => value ?? "-",
+    },
+  ];
 
   const columns = [
     {
@@ -1568,6 +1683,17 @@ export default function Trainees({ onOpenProfile }) {
 
           {canEdit && (
             <Button
+              danger
+              icon={<DeleteOutlined />}
+              loading={staffOverlapLoading}
+              onClick={handleLoadStaffTraineeOverlaps}
+            >
+              Review Staff ID overlaps
+            </Button>
+          )}
+
+          {canEdit && (
+            <Button
               type="primary"
               icon={<PlusOutlined />}
               onClick={openAddTrainee}
@@ -1732,6 +1858,84 @@ export default function Trainees({ onOpenProfile }) {
           }
         />
       </Card>
+
+      <Modal
+        title={`Matching Staff and Trainee IDs (${staffOverlapRows.length})`}
+        width={1000}
+        open={staffOverlapModalOpen}
+        onCancel={() => {
+          if (!staffOverlapDeleting) {
+            setStaffOverlapModalOpen(false);
+            setStaffOverlapConfirmation("");
+          }
+        }}
+        footer={null}
+        closable={!staffOverlapDeleting}
+        maskClosable={!staffOverlapDeleting}
+        destroyOnHidden
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message="This only matches the Employee ID field in active Staff and active Trainee profiles."
+          description="Confirming will hide these Trainee profiles from the active roster. Their ZKBioTime identities and linked attendance/history will be preserved. ZKBioTime-code-only conflicts are not included."
+        />
+
+        <Table
+          rowKey="trainee_id"
+          size="small"
+          columns={staffOverlapColumns}
+          dataSource={staffOverlapRows}
+          scroll={{ x: 770, y: 360 }}
+          pagination={{
+            pageSize: 10,
+            showSizeChanger: true,
+            pageSizeOptions: ["10", "25", "50", "100"],
+          }}
+        />
+
+        <div style={{ marginTop: 16 }}>
+          <Text>
+            To remove these {staffOverlapRows.length} profiles from the active
+            Trainee roster, type{" "}
+            <Text code>{`REMOVE ${staffOverlapRows.length}`}</Text>.
+          </Text>
+          <Input
+            value={staffOverlapConfirmation}
+            disabled={staffOverlapDeleting}
+            placeholder={`REMOVE ${staffOverlapRows.length}`}
+            onChange={(event) =>
+              setStaffOverlapConfirmation(event.target.value)
+            }
+            style={{ marginTop: 8 }}
+          />
+        </div>
+
+        <Space style={{ marginTop: 16, float: "right" }}>
+          <Button
+            disabled={staffOverlapDeleting}
+            onClick={() => {
+              setStaffOverlapModalOpen(false);
+              setStaffOverlapConfirmation("");
+            }}
+          >
+            Cancel
+          </Button>
+          <Button
+            danger
+            type="primary"
+            loading={staffOverlapDeleting}
+            disabled={
+              staffOverlapConfirmation.trim() !==
+              `REMOVE ${staffOverlapRows.length}`
+            }
+            onClick={handleRemoveStaffTraineeOverlaps}
+          >
+            Remove Trainee Profiles
+          </Button>
+        </Space>
+      </Modal>
 
       <Drawer
         title={formMode === "edit" ? "Edit Trainee" : "Add Trainee"}
