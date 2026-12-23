@@ -13,6 +13,7 @@ const employeeWritePath = path.resolve(
 );
 const sentStaff = [];
 const executedQueries = [];
+const departmentNames = [];
 
 const fakeConnection = {
   async beginTransaction() {},
@@ -45,17 +46,34 @@ const staffRows = [
   },
 ];
 
+let activeStaffRows = staffRows;
+let activeTraineeRows = [{ employee_id: "tr-001", zkteco_emp_code: null }];
+let courseDepartmentRows = [];
+
 const pool = {
   async getConnection() {
     return fakeConnection;
   },
-  async query(sql) {
+  async query(sql, params = []) {
     executedQueries.push(sql);
-    if (sql.includes("FROM staff s")) return [staffRows, []];
+    if (sql.includes("FROM staff s")) return [activeStaffRows, []];
     if (sql.includes("FROM trainees")) {
-      return [[{ employee_id: "tr-001", zkteco_emp_code: null }], []];
+      return [activeTraineeRows, []];
     }
-    if (sql.includes("FROM courses")) return [[], []];
+    if (sql.includes("FROM courses") && sql.includes("SELECT DISTINCT")) {
+      return [courseDepartmentRows, []];
+    }
+    if (sql.includes("FROM courses") && sql.includes("WHERE")) {
+      const departmentId = Number(params[0]);
+      return [
+        courseDepartmentRows.some(
+          (row) => Number(row.zkbiotime_department_id) === departmentId,
+        )
+          ? [{ id: 1 }]
+          : [],
+        [],
+      ];
+    }
     if (sql.includes("FROM platoons")) return [[], []];
     if (sql.includes("FROM staff_categories")) return [[], []];
     if (sql.includes("setting_value")) {
@@ -74,8 +92,12 @@ const dependencies = {
       return { action: "CREATED", zkteco_employee_id: 901 };
     },
     async deleteZkEmployeeByCode() {},
-    async syncStaffCategoryToZk() {
-      return { id: 20, dept_name: "Administration" };
+    async syncStaffCategoryToZk(category) {
+      departmentNames.push(category.category_name);
+      return {
+        id: category.category_name.startsWith("PTS Staff -") ? 21 : 20,
+        dept_name: category.category_name,
+      };
     },
     async syncStaffBranchToZk() {
       return { id: 30, position_name: "Office" };
@@ -166,6 +188,40 @@ function makeResponse() {
       sql.includes("INSERT INTO system_settings"),
     ),
   );
+
+  activeStaffRows = [
+    {
+      id: 3,
+      employee_id: "STAFF-003",
+      first_name: "C",
+      category_id: 8,
+      category_name: "Security Staff",
+      zkbiotime_department_id: null,
+      branch_id: null,
+    },
+  ];
+  activeTraineeRows = [];
+  courseDepartmentRows = [{ zkbiotime_department_id: 20 }];
+  sentStaff.length = 0;
+  departmentNames.length = 0;
+
+  const fallbackResponse = makeResponse();
+  await controller.syncAllStaffToZk(
+    { body: { area_id: 7 }, user: { id: 5 } },
+    fallbackResponse,
+    (error) => {
+      throw error;
+    },
+  );
+
+  assert.equal(fallbackResponse.body.data.created, 1);
+  assert.equal(fallbackResponse.body.data.failed, 0);
+  assert.deepEqual(departmentNames, [
+    "Security Staff",
+    "PTS Staff - Security Staff (8)",
+  ]);
+  assert.equal(sentStaff.length, 1);
+  assert.equal(sentStaff[0].mappedDepartment.id, 21);
 
   let writtenPayload;
   const employeeConnection = {

@@ -185,6 +185,17 @@ async function isCategoryDepartmentShared(
   );
 }
 
+function getStaffOnlyDepartmentCategory(category) {
+  const categoryName = cleanText(category.category_name);
+
+  return {
+    ...category,
+    category_name: `PTS Staff - ${categoryName} (${category.id})`,
+    zkbiotime_department_id: null,
+    zkbiotime_dept_code: null,
+  };
+}
+
 async function isBranchPositionShared(
   branch
 ) {
@@ -2532,32 +2543,44 @@ async function syncAllStaffToZk(req, res, next) {
           categoryCache,
           category.id,
           async () => {
-            if (await isCategoryDepartmentShared(category)) {
-              throw new Error(
-                "Staff Category shares its ZKBioTime Department with another PTS group; mapping was not changed."
-              );
-            }
-
             const connection = await pool.getConnection();
             try {
               await connection.beginTransaction();
-              const resolved = await syncStaffCategoryToZk(
-                category,
+              const sharedMapping = await isCategoryDepartmentShared(category);
+              const categoryToSync = sharedMapping
+                ? getStaffOnlyDepartmentCategory(category)
+                : category;
+              let resolved = await syncStaffCategoryToZk(
+                categoryToSync,
                 connection
               );
               if (!resolved?.id) {
                 throw new Error("ZKBioTime Department could not be resolved.");
               }
               if (courseDepartmentIds.has(String(resolved.id))) {
-                await connection.query(
-                  `UPDATE staff_categories
-                   SET zkbiotime_department_id = NULL,
-                       zkbiotime_dept_code = NULL
-                   WHERE id = ?`,
-                  [category.id]
+                resolved = await syncStaffCategoryToZk(
+                  getStaffOnlyDepartmentCategory(category),
+                  connection
                 );
+              }
+              if (!resolved?.id) {
                 throw new Error(
-                  "Staff Category resolves to a Department used by a PTS Course; no Staff were sent under that mapping."
+                  "A dedicated ZKBioTime Department could not be resolved for Staff."
+                );
+              }
+              if (courseDepartmentIds.has(String(resolved.id))) {
+                throw new Error(
+                  "The dedicated Staff Department is already used by a PTS Course; no Staff were sent under that mapping."
+                );
+              }
+              if (
+                await isCategoryDepartmentShared({
+                  ...category,
+                  zkbiotime_department_id: resolved.id,
+                })
+              ) {
+                throw new Error(
+                  "The Staff Department is shared by another PTS group; no Staff were sent under that mapping."
                 );
               }
               await connection.commit();
