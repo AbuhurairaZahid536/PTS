@@ -53,6 +53,7 @@ import { employeeCode, activeRepatriates, repatriateMatches, formatAbsenceDurati
 import { dashboardDetailVisibility } from "../utils/dashboardDetailVisibility";
 import { enrichDashboardOperationalDetails } from "../utils/dashboardOperationalDetails";
 import { collectStaffDutyAssignments, reconcileStaffCategoryDuty } from "../utils/staffDashboardDuty";
+import { filterDepartmentDashboardData } from "../utils/dashboardDepartmentFilter";
 import { useAuth } from "../contexts/AuthContext";
 
 const { Title, Text } = Typography;
@@ -159,16 +160,32 @@ function readDashboardSnapshot({
       return null;
     }
 
+    const filteredSnapshot =
+      filterDepartmentDashboardData({
+        trainee_roster:
+          parsed.traineeRoster || [],
+        trainee_morning:
+          traineeMorning,
+        trainee_evening:
+          traineeEvening,
+        supporting_data:
+          parsed.supportingData || {},
+      });
+
     return {
       date,
       savedAt:
         parsed.savedAt || null,
-      traineeMorning,
-      traineeEvening,
+      traineeMorning:
+        filteredSnapshot.trainee_morning,
+      traineeEvening:
+        filteredSnapshot.trainee_evening,
       staffMorning,
       staffEvening,
-      supportingData: parsed.supportingData || {},
-      traineeRoster: parsed.traineeRoster || [],
+      supportingData:
+        filteredSnapshot.supporting_data,
+      traineeRoster:
+        filteredSnapshot.trainee_roster,
     };
   } catch {
     return null;
@@ -4772,7 +4789,9 @@ export default function Dashboard() {
       const response = await api.get("/dashboard/snapshot", {
         params: { attendance_date: date, include_support: 1 }, timeout: 120000,
       });
-      const snapshot = response.data?.data;
+      const snapshot = filterDepartmentDashboardData(
+        response.data?.data
+      );
       if (!snapshot || !snapshot.supporting_data) throw new Error("Dashboard snapshot is incomplete.");
       if (sequence !== requestSequence.current || requestedDateRef.current !== date) return;
       setDashboardError("");
@@ -5277,7 +5296,7 @@ export default function Dashboard() {
   const activeCardConfig =
     activeSubject === "STAFF"
       ? STAFF_CARD_CONFIG
-      : [...CARD_CONFIG, ...["No Timetable","Not Processed"].filter(name => summaryCounts[name] > 0)
+      : [...CARD_CONFIG, ...["No Timetable"].filter(name => summaryCounts[name] > 0)
           .map(name => ({key:name,title:name,...STATUS_CONFIG[name],icon:<WarningOutlined />}))];
 
   const openList =
