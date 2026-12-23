@@ -37,11 +37,31 @@ const {
 );
 
 const {
+  getAreas,
+} = require(
+  "../integrations/zkbiotime/client"
+);
+
+const {
+  apiPages,
+} = require(
+  "../integrations/zkbiotime/pagination"
+);
+
+const {
+  ensureSystemSettingsTable,
+} = require(
+  "../models/settings.model"
+);
+
+const {
   logRequestAudit,
   logBulkAudit,
 } = require(
   "../services/audit.service"
 );
+
+let staffZkSyncInProgress = false;
 
 /*
 |--------------------------------------------------------------------------
@@ -2304,6 +2324,371 @@ async function syncStaffMasters(
   }
 }
 
+async function loadZkAreas() {
+  const rows = [];
+  for await (const page of apiPages(getAreas, {}, 100)) {
+    rows.push(...page.rows);
+  }
+
+  return rows
+    .map((area) => ({
+      id: Number(area?.id ?? area?.pk),
+      name: cleanText(
+        area?.area_name ?? area?.name ?? area?.alias
+      ),
+    }))
+    .filter(
+      (area) => Number.isInteger(area.id) && area.id > 0
+    );
+}
+
+async function listStaffZkAreas(req, res, next) {
+  try {
+    const [areas, [settings]] = await Promise.all([
+      loadZkAreas(),
+      (async () => {
+        await ensureSystemSettingsTable();
+        return pool.query(
+          `SELECT setting_value
+           FROM system_settings
+           WHERE setting_key = 'zkbiotime_default_area_id'
+           LIMIT 1`
+        );
+      })(),
+    ]);
+
+    return res.json({
+      success: true,
+      data: {
+        areas,
+        default_area_id: Number(settings?.[0]?.setting_value) || null,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function syncAllStaffToZk(req, res, next) {
+  if (staffZkSyncInProgress) {
+    return res.status(409).json({
+      success: false,
+      message: "A PTS Staff to ZKBioTime synchronization is already running.",
+    });
+  }
+
+  staffZkSyncInProgress = true;
+
+  try {
+    const areaId = Number(req.body?.area_id);
+    if (!Number.isInteger(areaId) || areaId < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "Select a valid ZKBioTime Area.",
+      });
+    }
+
+    const areas = await loadZkAreas();
+    const area = areas.find((item) => item.id === areaId);
+    if (!area) {
+      return res.status(400).json({
+        success: false,
+        message: "The selected Area was not found in ZKBioTime.",
+      });
+    }
+
+    await ensureSystemSettingsTable();
+    await pool.query(
+      `INSERT INTO system_settings
+         (setting_key, setting_value, description, updated_by)
+       VALUES
+         ('zkbiotime_default_area_id', ?, 'Default BioTime Area for PTS Staff', ?)
+       ON DUPLICATE KEY UPDATE
+         setting_value = VALUES(setting_value),
+         description = VALUES(description),
+         updated_by = VALUES(updated_by)`,
+      [String(areaId), req.user?.id || null]
+    );
+
+    const [
+      [staffRows],
+      [traineeRows],
+      [courseRows],
+      [platoonRows],
+    ] = await Promise.all([
+      pool.query(
+        `SELECT
+           s.*,
+           sc.category_name,
+           sc.zkbiotime_department_id,
+           sc.zkbiotime_dept_code,
+           sb.branch_name,
+           sb.zkbiotime_position_id
+         FROM staff s
+         LEFT JOIN staff_categories sc ON sc.id = s.category_id
+         LEFT JOIN staff_branches sb ON sb.id = s.branch_id
+         WHERE s.is_deleted = 0
+         ORDER BY s.id`
+      ),
+      pool.query(
+        `SELECT employee_id, zkteco_emp_code
+         FROM trainees
+         WHERE is_deleted = 0`
+      ),
+      pool.query(
+        `SELECT DISTINCT zkbiotime_department_id
+         FROM courses
+         WHERE zkbiotime_department_id IS NOT NULL`
+      ),
+      pool.query(
+        `SELECT DISTINCT zkbiotime_position_id
+         FROM platoons
+         WHERE zkbiotime_position_id IS NOT NULL`
+      ),
+    ]);
+
+    const traineeCodes = new Set(
+      traineeRows
+        .flatMap((row) => [row.employee_id, row.zkteco_emp_code])
+        .map((value) => String(value || "").trim().toUpperCase())
+        .filter(Boolean)
+    );
+    const courseDepartmentIds = new Set(
+      courseRows.map((row) => String(row.zkbiotime_department_id))
+    );
+    const platoonPositionIds = new Set(
+      platoonRows.map((row) => String(row.zkbiotime_position_id))
+    );
+    const categoryCache = new Map();
+    const branchCache = new Map();
+    const results = [];
+
+    async function resolveMaster(cache, key, resolve) {
+      if (!cache.has(key)) {
+        try {
+          cache.set(key, { value: await resolve() });
+        } catch (error) {
+          cache.set(key, { error: error.message });
+        }
+      }
+
+      const cached = cache.get(key);
+      if (cached.error) {
+        throw new Error(cached.error);
+      }
+      return cached.value;
+    }
+
+    for (const staff of staffRows) {
+      const employeeId = cleanText(staff.employee_id);
+      const result = {
+        staff_id: Number(staff.id),
+        employee_id: employeeId,
+      };
+
+      if (!employeeId) {
+        results.push({
+          ...result,
+          status: "FAILED",
+          error: "PTS Staff record has no Employee ID.",
+        });
+        continue;
+      }
+
+      if (traineeCodes.has(employeeId.toUpperCase())) {
+        results.push({
+          ...result,
+          status: "CONFLICT",
+          error: "Employee ID is also assigned to an active Trainee; no ZKBioTime change was made.",
+        });
+        continue;
+      }
+
+      if (!staff.category_id || !staff.category_name) {
+        results.push({
+          ...result,
+          status: "FAILED",
+          error: "A Staff Category is required before ZKBioTime synchronization.",
+        });
+        continue;
+      }
+
+      try {
+        const category = {
+          id: Number(staff.category_id),
+          category_name: staff.category_name,
+          zkbiotime_department_id: staff.zkbiotime_department_id,
+          zkbiotime_dept_code: staff.zkbiotime_dept_code,
+        };
+        const branch = staff.branch_id
+          ? {
+              id: Number(staff.branch_id),
+              branch_name: staff.branch_name,
+              zkbiotime_position_id: staff.zkbiotime_position_id,
+            }
+          : null;
+
+        const department = await resolveMaster(
+          categoryCache,
+          category.id,
+          async () => {
+            if (await isCategoryDepartmentShared(category)) {
+              throw new Error(
+                "Staff Category shares its ZKBioTime Department with another PTS group; mapping was not changed."
+              );
+            }
+
+            const connection = await pool.getConnection();
+            try {
+              await connection.beginTransaction();
+              const resolved = await syncStaffCategoryToZk(
+                category,
+                connection
+              );
+              if (!resolved?.id) {
+                throw new Error("ZKBioTime Department could not be resolved.");
+              }
+              if (courseDepartmentIds.has(String(resolved.id))) {
+                await connection.query(
+                  `UPDATE staff_categories
+                   SET zkbiotime_department_id = NULL,
+                       zkbiotime_dept_code = NULL
+                   WHERE id = ?`,
+                  [category.id]
+                );
+                throw new Error(
+                  "Staff Category resolves to a Department used by a PTS Course; no Staff were sent under that mapping."
+                );
+              }
+              await connection.commit();
+              return resolved;
+            } catch (error) {
+              try {
+                await connection.rollback();
+              } catch (_) {
+                // Preserve the original mapping error.
+              }
+              throw error;
+            } finally {
+              connection.release();
+            }
+          }
+        );
+
+        let position = null;
+        if (branch) {
+          position = await resolveMaster(
+            branchCache,
+            branch.id,
+            async () => {
+              if (await isBranchPositionShared(branch)) {
+                throw new Error(
+                  "Staff Branch shares its ZKBioTime Position with another PTS group; mapping was not changed."
+                );
+              }
+
+              const connection = await pool.getConnection();
+              try {
+                await connection.beginTransaction();
+                const resolved = await syncStaffBranchToZk(
+                  branch,
+                  connection
+                );
+                if (!resolved?.id) {
+                  throw new Error("ZKBioTime Position could not be resolved.");
+                }
+                if (platoonPositionIds.has(String(resolved.id))) {
+                  await connection.query(
+                    `UPDATE staff_branches
+                     SET zkbiotime_position_id = NULL
+                     WHERE id = ?`,
+                    [branch.id]
+                  );
+                  throw new Error(
+                    "Staff Branch resolves to a Position used by a PTS Platoon; no Staff were sent under that mapping."
+                  );
+                }
+                await connection.commit();
+                return resolved;
+              } catch (error) {
+                try {
+                  await connection.rollback();
+                } catch (_) {
+                  // Preserve the original mapping error.
+                }
+                throw error;
+              } finally {
+                connection.release();
+              }
+            }
+          );
+        }
+
+        const synced = await createOrUpdateZkStaff({
+          staff,
+          category,
+          branch,
+          mappedDepartment: department,
+          mappedPosition: position,
+          defaultAreaId: areaId,
+        });
+
+        results.push({
+          ...result,
+          status: "SYNCED",
+          action: synced.action,
+          zkteco_employee_id: synced.zkteco_employee_id,
+        });
+      } catch (error) {
+        results.push({
+          ...result,
+          status: "FAILED",
+          error: error.message,
+        });
+      }
+    }
+
+    const synced = results.filter((item) => item.status === "SYNCED");
+    const failed = results.filter((item) => item.status === "FAILED");
+    const conflicts = results.filter((item) => item.status === "CONFLICT");
+    const summary = {
+      total: staffRows.length,
+      created: synced.filter((item) => item.action === "CREATED").length,
+      updated: synced.filter((item) => item.action === "UPDATED").length,
+      synced: synced.length,
+      failed: failed.length,
+      conflicts: conflicts.length,
+      area_id: areaId,
+      area_name: area.name,
+      results,
+    };
+
+    await logBulkAudit(req, {
+      action: "SYNC",
+      module: "STAFF_ZKBIOTIME",
+      description: "PTS Staff synchronized to ZKBioTime.",
+      summary: {
+        total: summary.total,
+        created: summary.created,
+        updated: summary.updated,
+        failed: summary.failed,
+        conflicts: summary.conflicts,
+        area_id: summary.area_id,
+      },
+    });
+
+    return res.status(summary.failed || summary.conflicts ? 207 : 200).json({
+      success: summary.failed === 0 && summary.conflicts === 0,
+      message: `Synced ${summary.synced} of ${summary.total} PTS Staff to ZKBioTime; ${summary.failed} failed and ${summary.conflicts} identity conflicts.`,
+      data: summary,
+    });
+  } catch (error) {
+    return next(error);
+  } finally {
+    staffZkSyncInProgress = false;
+  }
+}
+
 function validateStaffTransferPayload(payload) {
   if (
     !payload ||
@@ -2831,6 +3216,8 @@ module.exports = {
   deleteStaff,
 
   syncStaffMasters,
+  listStaffZkAreas,
+  syncAllStaffToZk,
   exportStaffTransfer,
   transferStaff,
   validateStaffTransferPayload,

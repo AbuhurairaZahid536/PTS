@@ -30,6 +30,8 @@ const {
   deleteStaff,
 
   syncStaffMasters,
+  listStaffZkAreas,
+  syncAllStaffToZk,
   exportStaffTransfer,
   transferStaff,
 } = require(
@@ -157,6 +159,18 @@ router.post(
   ),
 
   syncStaffMasters
+);
+
+router.get(
+  "/zkbiotime/areas",
+  requirePermission("staff.edit"),
+  listStaffZkAreas
+);
+
+router.post(
+  "/sync-biotime",
+  requirePermission("staff.edit"),
+  syncAllStaffToZk
 );
 
 const staffTransferUpload = multer({

@@ -6,6 +6,7 @@ const {
   getEmployees,
   getEmployee,
   getDepartments,
+  getAreas,
 
   createEmployee,
   updateEmployee,
@@ -18,6 +19,14 @@ const {
   updatePosition,
   getPositions,
 } = require("./client");
+
+const {
+  apiPages,
+} = require("./pagination");
+
+const {
+  ensureSystemSettingsTable,
+} = require("../../models/settings.model");
 
 
 /*
@@ -291,6 +300,8 @@ async function findZkEmployeeById(
 */
 
 async function getDefaultAreaId() {
+  await ensureSystemSettingsTable();
+
   const [
     rows,
   ] =
@@ -309,33 +320,38 @@ async function getDefaultAreaId() {
       `
     );
 
-  if (
-    !rows.length ||
-    !rows[0].setting_value
-  ) {
+  if (rows.length && rows[0].setting_value) {
+    const areaId = Number(rows[0].setting_value);
+    if (!Number.isInteger(areaId) || areaId < 1) {
+      throw new Error("Configured ZKBioTime Area ID is invalid.");
+    }
+    return areaId;
+  }
+
+  const areas = [];
+  for await (const page of apiPages(getAreas, {}, 100)) {
+    areas.push(...page.rows);
+  }
+
+  const areaIds = [
+    ...new Set(
+      areas
+        .map((area) => Number(area?.id ?? area?.pk))
+        .filter((id) => Number.isInteger(id) && id > 0),
+    ),
+  ];
+
+  if (areaIds.length === 1) {
+    return areaIds[0];
+  }
+
+  if (areaIds.length > 1) {
     throw new Error(
-      "ZKBioTime default Area is not configured."
+      "Select a default ZKBioTime Area in Staff Management before adding or syncing Staff."
     );
   }
 
-  const areaId =
-    Number(
-      rows[0]
-        .setting_value
-    );
-
-  if (
-    !Number.isInteger(
-      areaId
-    ) ||
-    areaId < 1
-  ) {
-    throw new Error(
-      "Configured ZKBioTime Area ID is invalid."
-    );
-  }
-
-  return areaId;
+  throw new Error("No ZKBioTime Area is available for Staff synchronization.");
 }
 
 
@@ -2054,6 +2070,9 @@ async function createOrUpdateZkStaff({
   staff,
   category,
   branch,
+  mappedDepartment,
+  mappedPosition,
+  defaultAreaId,
 }) {
   const empCode =
     cleanText(
@@ -2093,10 +2112,12 @@ async function createOrUpdateZkStaff({
     */
 
     const department =
-      await syncStaffCategoryToZk(
-        category,
-        connection
-      );
+      mappedDepartment !== undefined
+        ? mappedDepartment
+        : await syncStaffCategoryToZk(
+            category,
+            connection
+          );
 
 
     if (
@@ -2115,12 +2136,14 @@ async function createOrUpdateZkStaff({
     */
 
     const position =
-      branch
-        ? await syncStaffBranchToZk(
-            branch,
-            connection
-          )
-        : null;
+      mappedPosition !== undefined
+        ? mappedPosition
+        : branch
+          ? await syncStaffBranchToZk(
+              branch,
+              connection
+            )
+          : null;
 
 
     /*
@@ -2130,7 +2153,18 @@ async function createOrUpdateZkStaff({
     */
 
     const areaId =
-      await getDefaultAreaId();
+      defaultAreaId
+        ? Number(defaultAreaId)
+        : await getDefaultAreaId();
+
+    if (
+      !Number.isInteger(areaId) ||
+      areaId < 1
+    ) {
+      throw new Error(
+        "ZKBioTime default Area ID is invalid."
+      );
+    }
 
 
     /*

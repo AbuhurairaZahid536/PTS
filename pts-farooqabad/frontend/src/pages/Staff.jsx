@@ -31,6 +31,7 @@ import {
   PrinterOutlined,
   ReloadOutlined,
   SearchOutlined,
+  SyncOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
 
@@ -124,6 +125,16 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
   const [reportLoading, setReportLoading] = useState(false);
 
   const [transferLoading, setTransferLoading] = useState(false);
+
+  const [zkAreasLoading, setZkAreasLoading] = useState(false);
+
+  const [zkStaffSyncing, setZkStaffSyncing] = useState(false);
+
+  const [zkSyncModalOpen, setZkSyncModalOpen] = useState(false);
+
+  const [zkAreas, setZkAreas] = useState([]);
+
+  const [selectedZkAreaId, setSelectedZkAreaId] = useState(null);
 
   /*
   |--------------------------------------------------------------------------
@@ -381,6 +392,101 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
       return 0;
     }
   }, []);
+
+  const openStaffZkSync = async () => {
+    setZkAreasLoading(true);
+    try {
+      const response = await api.get("/staff/zkbiotime/areas");
+      const data = response.data?.data || {};
+      const areas = Array.isArray(data.areas) ? data.areas : [];
+
+      if (!areas.length) {
+        message.warning("No ZKBioTime Areas were returned.");
+        return;
+      }
+
+      setZkAreas(areas);
+      setSelectedZkAreaId(
+        areas.some((area) => Number(area.id) === Number(data.default_area_id))
+          ? Number(data.default_area_id)
+          : areas.length === 1
+            ? Number(areas[0].id)
+            : null,
+      );
+      setZkSyncModalOpen(true);
+    } catch (error) {
+      message.error(
+        error.response?.data?.message ||
+          "Could not load ZKBioTime Areas. Check the BioTime connection and try again.",
+      );
+    } finally {
+      setZkAreasLoading(false);
+    }
+  };
+
+  const handleSyncAllStaffToZk = async () => {
+    if (!selectedZkAreaId) {
+      message.warning("Select the ZKBioTime Area for PTS Staff.");
+      return;
+    }
+
+    setZkStaffSyncing(true);
+    try {
+      const response = await api.post(
+        "/staff/sync-biotime",
+        { area_id: selectedZkAreaId },
+        { timeout: 600000 },
+      );
+      const summary = response.data?.data || {};
+      const results = Array.isArray(summary.results) ? summary.results : [];
+      const issues = results.filter((item) =>
+        ["FAILED", "CONFLICT"].includes(item.status),
+      );
+
+      setZkSyncModalOpen(false);
+
+      if (issues.length) {
+        Modal.warning({
+          title: "ZKBioTime Staff sync needs attention",
+          width: 680,
+          content: (
+            <div>
+              <p>
+                Synced: {summary.synced || 0} / {summary.total || 0}; created:{" "}
+                {summary.created || 0}; updated: {summary.updated || 0}; failed:{" "}
+                {summary.failed || 0}; identity conflicts:{" "}
+                {summary.conflicts || 0}.
+              </p>
+              <ul>
+                {issues.slice(0, 12).map((item) => (
+                  <li key={`${item.staff_id}-${item.status}`}>
+                    {item.employee_id || `Staff #${item.staff_id}`}: {item.error}
+                  </li>
+                ))}
+              </ul>
+              {issues.length > 12 && <p>And {issues.length - 12} more issue(s).</p>}
+            </div>
+          ),
+        });
+      } else {
+        message.success(
+          `Synced ${summary.synced || 0} PTS Staff to ZKBioTime.`,
+        );
+      }
+
+      await Promise.all([
+        loadStaff(pagination.current, pagination.pageSize),
+        loadOverallTotal(),
+      ]);
+    } catch (error) {
+      message.error(
+        error.response?.data?.message ||
+          "PTS Staff could not be synchronized with ZKBioTime.",
+      );
+    } finally {
+      setZkStaffSyncing(false);
+    }
+  };
 
   /*
   |--------------------------------------------------------------------------
@@ -2428,6 +2534,16 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
             </Button>
           )}
 
+          {canManageStaffMasters && (
+            <Button
+              icon={<SyncOutlined />}
+              loading={zkAreasLoading || zkStaffSyncing}
+              onClick={openStaffZkSync}
+            >
+              Sync All Staff to ZKBioTime
+            </Button>
+          )}
+
           {canCreateStaff && (
             <Button
               type="primary"
@@ -2812,6 +2928,39 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
           </Form.Item>
         </Form>
       </Drawer>
+
+      <Modal
+        title="Sync PTS Staff to ZKBioTime"
+        open={zkSyncModalOpen}
+        onCancel={() => setZkSyncModalOpen(false)}
+        onOk={handleSyncAllStaffToZk}
+        okText="Sync All Staff"
+        confirmLoading={zkStaffSyncing}
+        okButtonProps={{ disabled: !selectedZkAreaId }}
+        destroyOnHidden
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`This will create or update all ${overallTotal} non-deleted PTS Staff records in ZKBioTime.`}
+          description="Existing BioTime employees are matched by exact Employee ID. Active Trainee ID conflicts are skipped; no Trainee or PTS attendance records are changed. This sends supported employee profile fields only—PTS leave and calculated attendance stay in the portal."
+        />
+        <Form.Item label="ZKBioTime Area" required>
+          <Select
+            value={selectedZkAreaId}
+            placeholder="Select the Area for PTS Staff"
+            options={zkAreas.map((area) => ({
+              value: area.id,
+              label: area.name || `Area ${area.id}`,
+            }))}
+            onChange={setSelectedZkAreaId}
+          />
+        </Form.Item>
+        <Text type="secondary">
+          The selected Area becomes the default for future Staff additions and updates.
+        </Text>
+      </Modal>
 
       {/* CATEGORY MANAGER */}
 
