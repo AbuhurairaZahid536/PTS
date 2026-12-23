@@ -64,6 +64,21 @@ const root = path.resolve(__dirname, "..");
   for (const slice of pie) assert.equal(slice.value, group[slice.name]);
   console.log("PASS Ghulam Fareed remains visible without report rows; security donut, table and headcount agree at 56");
 
+  const traineeGroups = ctx.groups([
+    { subject_type: "TRAINEE", subject_id: 1, course_name: " Department ", attendance_status: "PRESENT" },
+    { subject_type: "TRAINEE", subject_id: 2, course_name: "Recruit Course", attendance_status: "PRESENT" },
+  ], "TRAINEE");
+  assert.equal(traineeGroups.length, 1);
+  assert.equal(traineeGroups[0].name, "Recruit Course");
+  assert.equal(ctx.counts([
+    { subject_type: "TRAINEE", subject_id: 1, course_name: "Department", attendance_status: "PRESENT" },
+    { subject_type: "TRAINEE", subject_id: 2, course_name: "Recruit Course", attendance_status: "PRESENT" },
+  ]).Present, 2);
+  assert.equal(ctx.groups([
+    { subject_type: "STAFF", subject_id: 1, category_name: "Department", attendance_status: "PRESENT" },
+  ], "STAFF")[0].name, "Department");
+  console.log("PASS trainee Department group is hidden without changing aggregate counts or staff categories");
+
   const sharedCode = reconcileStaffCategoryDuty({ roster: [{ id: 70, employee_id: "SAME" }],
     rows: [{ subject_id: 71, employee_id: "SAME", attendance_status: "PRESENT" }] });
   assert.equal(ctx.classify(sharedCode[0]), "Not Processed");

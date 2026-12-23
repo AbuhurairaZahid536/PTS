@@ -1871,6 +1871,13 @@ function buildGroupStatements(
         subjectType
       );
 
+    if (
+      subjectType === "TRAINEE" &&
+      String(name).trim().toLowerCase() === "department"
+    ) {
+      return;
+    }
+
     if (!map.has(name)) {
       map.set(name, []);
     }
