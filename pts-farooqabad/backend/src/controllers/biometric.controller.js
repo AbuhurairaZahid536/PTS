@@ -626,6 +626,25 @@ function runLiveTransactionSync() {
   );
 }
 
+async function syncTransactionsForAttendanceDate(date) {
+  while (true) {
+    const result = await runSingleFlight(
+      TRANSACTION_SYNC_KEY,
+      () => syncTransactionsByDate(date)
+    );
+
+    if (
+      !result?.sync_mode &&
+      result?.date === date &&
+      String(result?.batch_id || "").startsWith(`TX-${date}-`)
+    ) {
+      return result;
+    }
+
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 
 /*
 |--------------------------------------------------------------------------
@@ -1444,6 +1463,7 @@ async function deleteBiometricTemplates(
 module.exports = {
   syncEmployeeMaster,
   runLiveTransactionSync,
+  syncTransactionsForAttendanceDate,
   runEmployeeMasterSync,
 
   syncTransactions,

@@ -1082,7 +1082,8 @@ export default function Attendance({
             const response =
               await api.post(
                 "/attendance/process",
-                payload
+                payload,
+                { timeout: 300000 }
               );
 
             const result =
