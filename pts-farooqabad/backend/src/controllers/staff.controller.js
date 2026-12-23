@@ -2329,6 +2329,21 @@ function validateStaffTransferPayload(payload) {
     "OSD",
     "INACTIVE",
   ]);
+  const optionalFields = [
+    "belt_no",
+    "first_name",
+    "last_name",
+    "father_name",
+    "cnic",
+    "phone",
+    "email",
+    "address",
+    "branch_name",
+    "designation",
+    "joining_date",
+    "status",
+    "remarks",
+  ];
 
   return payload.records.map((record, index) => {
     if (!record || typeof record !== "object" || Array.isArray(record)) {
@@ -2358,7 +2373,14 @@ function validateStaffTransferPayload(payload) {
     }
     seenEmployeeIds.add(employeeIdKey);
 
-    const cnic = cleanText(record.cnic);
+    const providedFields = new Set(
+      optionalFields.filter((field) =>
+        Object.prototype.hasOwnProperty.call(record, field)
+      )
+    );
+    const cnic = providedFields.has("cnic")
+      ? cleanText(record.cnic)
+      : undefined;
     if (cnic && seenCnics.has(cnic)) {
       const error = new Error(
         `Duplicate CNIC "${cnic}" in transfer file. No records were imported.`
@@ -2368,8 +2390,10 @@ function validateStaffTransferPayload(payload) {
     }
     if (cnic) seenCnics.add(cnic);
 
-    const status = cleanText(record.status) || "ACTIVE";
-    if (!allowedStatuses.has(status)) {
+    const status = providedFields.has("status")
+      ? cleanText(record.status) || "ACTIVE"
+      : undefined;
+    if (status && !allowedStatuses.has(status)) {
       const error = new Error(
         `Invalid status "${status}" for Employee ID "${employeeId}".`
       );
@@ -2377,7 +2401,9 @@ function validateStaffTransferPayload(payload) {
       throw error;
     }
 
-    let joiningDate = cleanText(record.joining_date);
+    let joiningDate = providedFields.has("joining_date")
+      ? cleanText(record.joining_date)
+      : undefined;
     if (joiningDate) {
       joiningDate = joiningDate.substring(0, 10);
       const parsedDate = new Date(`${joiningDate}T00:00:00Z`);
@@ -2396,20 +2422,41 @@ function validateStaffTransferPayload(payload) {
 
     return {
       employee_id: employeeId,
-      belt_no: cleanText(record.belt_no),
-      first_name: cleanText(record.first_name),
-      last_name: cleanText(record.last_name),
-      father_name: cleanText(record.father_name),
+      belt_no: providedFields.has("belt_no")
+        ? cleanText(record.belt_no)
+        : undefined,
+      first_name: providedFields.has("first_name")
+        ? cleanText(record.first_name)
+        : undefined,
+      last_name: providedFields.has("last_name")
+        ? cleanText(record.last_name)
+        : undefined,
+      father_name: providedFields.has("father_name")
+        ? cleanText(record.father_name)
+        : undefined,
       cnic,
-      phone: cleanText(record.phone),
-      email: cleanText(record.email),
-      address: cleanText(record.address),
+      phone: providedFields.has("phone")
+        ? cleanText(record.phone)
+        : undefined,
+      email: providedFields.has("email")
+        ? cleanText(record.email)
+        : undefined,
+      address: providedFields.has("address")
+        ? cleanText(record.address)
+        : undefined,
       category_name: categoryName,
-      branch_name: cleanText(record.branch_name),
-      designation: cleanText(record.designation),
+      branch_name: providedFields.has("branch_name")
+        ? cleanText(record.branch_name)
+        : undefined,
+      designation: providedFields.has("designation")
+        ? cleanText(record.designation)
+        : undefined,
       joining_date: joiningDate,
       status,
-      remarks: cleanText(record.remarks),
+      remarks: providedFields.has("remarks")
+        ? cleanText(record.remarks)
+        : undefined,
+      _providedFields: providedFields,
     };
   });
 }
@@ -2637,39 +2684,66 @@ async function processStaffTransfer(records, dryRun) {
         branchId = branch.id;
       }
 
-      const values = [
-        record.belt_no,
-        record.first_name,
-        record.last_name,
-        record.father_name,
-        record.cnic,
-        record.phone,
-        record.email,
-        record.address,
-        category.id,
-        branchId,
-        record.designation,
-        record.joining_date,
-        record.status,
-        record.remarks,
-      ];
       const existing = staffByEmployeeId.get(
         record.employee_id.toLowerCase()
       );
 
       if (existing) {
+        const updates = [];
+        const values = [];
+        const staffFields = {
+          belt_no: "belt_no",
+          first_name: "first_name",
+          last_name: "last_name",
+          father_name: "father_name",
+          cnic: "cnic",
+          phone: "phone",
+          email: "email",
+          address: "address",
+          designation: "designation",
+          joining_date: "joining_date",
+          status: "status",
+          remarks: "remarks",
+        };
+        for (const [field, column] of Object.entries(staffFields)) {
+          if (record._providedFields.has(field)) {
+            updates.push(`${column} = ?`);
+            values.push(record[field]);
+          }
+        }
+        updates.push("category_id = ?");
+        values.push(category.id);
+        if (record._providedFields.has("branch_name")) {
+          updates.push("branch_id = ?");
+          values.push(branchId);
+        }
+        updates.push(
+          "is_deleted = 0",
+          "deleted_at = NULL",
+          "deleted_by = NULL"
+        );
+
         await connection.query(
-          `
-            UPDATE staff
-            SET belt_no = ?, first_name = ?, last_name = ?, father_name = ?,
-                cnic = ?, phone = ?, email = ?, address = ?, category_id = ?,
-                branch_id = ?, designation = ?, joining_date = ?, status = ?,
-                remarks = ?, is_deleted = 0, deleted_at = NULL, deleted_by = NULL
-            WHERE id = ?
-          `,
+          `UPDATE staff SET ${updates.join(", ")} WHERE id = ?`,
           [...values, existing.id]
         );
       } else {
+        const values = [
+          record.belt_no ?? null,
+          record.first_name ?? null,
+          record.last_name ?? null,
+          record.father_name ?? null,
+          record.cnic ?? null,
+          record.phone ?? null,
+          record.email ?? null,
+          record.address ?? null,
+          category.id,
+          branchId,
+          record.designation ?? null,
+          record.joining_date ?? null,
+          record.status || "ACTIVE",
+          record.remarks ?? null,
+        ];
         await connection.query(
           `
             INSERT INTO staff

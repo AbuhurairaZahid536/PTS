@@ -84,6 +84,7 @@ const controller = context.module.exports;
 const record = {
   employee_id: "T-100",
   first_name: "Test",
+  last_name: null,
   category_name: "Operations",
   branch_name: "HQ",
   joining_date: "2020-02-29",
@@ -191,6 +192,10 @@ function makeResponse() {
     ),
     true,
   );
+  const restoreUpdate = sqlCalls.find((sql) => sql.startsWith("UPDATE staff"));
+  assert.match(restoreUpdate, /first_name = \?/);
+  assert.match(restoreUpdate, /last_name = \?/);
+  assert.doesNotMatch(restoreUpdate, /father_name = \?|cnic = \?|phone = \?/);
   assert.equal(sqlCalls.some((sql) => sql.includes("zkteco_emp_id")), false);
   console.log("PASS Staff transfer validates input, previews without writes, restores existing IDs and leaves trainees/biometric fields untouched");
 })().catch((error) => {
