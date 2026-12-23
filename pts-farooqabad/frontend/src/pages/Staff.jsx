@@ -439,16 +439,17 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
       );
       const summary = response.data?.data || {};
       const results = Array.isArray(summary.results) ? summary.results : [];
-      const issues = results.filter((item) =>
-        ["FAILED", "CONFLICT"].includes(item.status),
+      const failedIssues = results.filter((item) => item.status === "FAILED");
+      const conflictIssues = results.filter(
+        (item) => item.status === "CONFLICT",
       );
 
       setZkSyncModalOpen(false);
 
-      if (issues.length) {
+      if (failedIssues.length || conflictIssues.length) {
         Modal.warning({
           title: "ZKBioTime Staff sync needs attention",
-          width: 680,
+          width: 760,
           content: (
             <div>
               <p>
@@ -457,14 +458,35 @@ export default function Staff({ defaultCategoryName = null, onOpenProfile }) {
                 {summary.failed || 0}; identity conflicts:{" "}
                 {summary.conflicts || 0}.
               </p>
-              <ul>
-                {issues.slice(0, 12).map((item) => (
-                  <li key={`${item.staff_id}-${item.status}`}>
-                    {item.employee_id || `Staff #${item.staff_id}`}: {item.error}
-                  </li>
-                ))}
-              </ul>
-              {issues.length > 12 && <p>And {issues.length - 12} more issue(s).</p>}
+              {failedIssues.length > 0 && (
+                <>
+                  <Text strong>Failed records and reasons:</Text>
+                  <ul>
+                    {failedIssues.map((item) => (
+                      <li key={`failed-${item.staff_id}`}>
+                        {item.employee_id || `Staff #${item.staff_id}`}:{" "}
+                        {item.error}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {conflictIssues.length > 0 && (
+                <>
+                  <Text strong>
+                    All {conflictIssues.length} Employee IDs also assigned to
+                    active Trainees:
+                  </Text>
+                  <TextArea
+                    readOnly
+                    rows={8}
+                    style={{ marginTop: 8 }}
+                    value={conflictIssues
+                      .map((item) => item.employee_id)
+                      .join("\n")}
+                  />
+                </>
+              )}
             </div>
           ),
         });
